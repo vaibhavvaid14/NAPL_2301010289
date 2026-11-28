@@ -1,0 +1,47 @@
+data class Student(
+    val name: String,
+    val department: String,
+    val percentage: Double
+)
+
+fun gradeCategory(percentage: Double): String = when {
+    percentage >= 90.0 -> "A (Distinction)"
+    percentage >= 75.0 -> "B (Merit)"
+    percentage >= 60.0 -> "C (Pass)"
+    else -> "D (Needs Improvement)"
+}
+
+fun main() {
+    val students = listOf(
+        Student("Aarav", "CS", 91.5),
+        Student("Meera", "ECE", 78.0),
+        Student("Rohan", "CS", 64.2),
+        Student("Priya", "ME", 94.0),
+        Student("Kabir", "ECE", 82.5),
+        Student("Ananya", "CS", 55.0)
+    )
+
+    // Sort ascending by percentage
+    val sortedAscending = students.sortedBy { it.percentage }
+    println("Sorted by percentage (ascending):")
+    sortedAscending.forEach { println("  ${it.name}: ${it.percentage}%") }
+
+    // Sort descending by percentage
+    val sortedDescending = students.sortedByDescending { it.percentage }
+    println("\nSorted by percentage (descending):")
+    sortedDescending.forEach { println("  ${it.name}: ${it.percentage}%") }
+
+    // Group by grade category using groupBy
+    val groupedByGrade: Map<String, List<Student>> = students.groupBy { gradeCategory(it.percentage) }
+    println("\nGrouped by grade category:")
+    groupedByGrade.forEach { (grade, group) ->
+        println("  $grade -> ${group.map { "${it.name} (${it.percentage}%)" }}")
+    }
+
+    // Group by department using groupBy
+    val groupedByDept = students.groupBy { it.department }
+    println("\nGrouped by department:")
+    groupedByDept.forEach { (dept, members) ->
+        println("  $dept -> ${members.map { it.name }}")
+    }
+}
