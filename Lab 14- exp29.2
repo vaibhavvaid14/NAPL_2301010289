@@ -1,0 +1,16 @@
+fun main() {
+    val numbers = listOf(1, 2, 3, 4, 5, 6, 7, 8)
+    println("Step 0 - Original list: $numbers")
+
+    // Step 1: Filter even numbers
+    val evenNumbers = numbers.filter { it % 2 == 0 }
+    println("Step 1 - After filter (even numbers): $evenNumbers")
+
+    // Step 2: Map each remaining number to its square
+    val squaredNumbers = evenNumbers.map { it * it }
+    println("Step 2 - After map (squared): $squaredNumbers")
+
+    // Step 3: Reduce to a single sum
+    val totalSum = squaredNumbers.reduce { accumulator, value -> accumulator + value }
+    println("Step 3 - After reduce (sum of squares): $totalSum")
+}
