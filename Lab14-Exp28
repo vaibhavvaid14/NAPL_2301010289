@@ -1,0 +1,29 @@
+fun findNickname(userId: Int): String? {
+    return if (userId == 1) "Vaibhav" else null
+}
+
+fun main() {
+    // (1) Non-nullable vs Nullable
+    val fixedTitle: String = "Lab 28"
+    // fixedTitle = null // Compile-time error: Null cannot be a value of a non-null type 'String'
+
+    var nickname: String? = findNickname(1)
+    println("1. Nickname for ID 1: $nickname")
+
+    // (2) Safe call (?.) with property and method
+    println("2. Length with safe call: ${nickname?.length}, Uppercase: ${nickname?.uppercase()}")
+
+    // (3) Elvis operator (?:) when lookup returns null
+    nickname = findNickname(2) // null
+    val displayName: String = nickname ?: "CR"
+    println("3. Nickname for ID 2 with Elvis: $displayName")
+
+    // (4) Force-unwrap (!!) on null inside try-catch
+    val missingValue: String? = null
+    try {
+        val upper = missingValue!!.uppercase()
+        println("4. Uppercase: $upper")
+    } catch (ex: NullPointerException) {
+        println("4. Exception caught safely: ${ex::class.simpleName}")
+    }
+}
