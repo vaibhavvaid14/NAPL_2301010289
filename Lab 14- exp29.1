@@ -1,0 +1,48 @@
+fun main() {
+    // --- 1. LIST ---
+    val readOnlyList: List<String> = listOf("Kotlin", "Java", "Swift")
+    println("Read-only List: $readOnlyList")
+    println("List get(1): ${readOnlyList[1]}") // or readOnlyList.get(1)
+    println("List contains 'Kotlin': ${"Kotlin" in readOnlyList}") // or readOnlyList.contains("Kotlin")
+
+    val mutableList: MutableList<String> = mutableListOf("Kotlin", "Java")
+    mutableList.add("Rust")
+    mutableList.add(1, "Go")
+    println("Mutable List after add: $mutableList")
+    println("Mutable List get(2): ${mutableList.get(2)}")
+    println("Mutable List contains 'Go': ${mutableList.contains("Go")}")
+    mutableList.remove("Java")
+    mutableList.removeAt(0)
+    println("Mutable List after remove: $mutableList\n")
+
+    // --- 2. SET ---
+    val readOnlySet: Set<Int> = setOf(10, 20, 30, 20) // duplicates ignored
+    println("Read-only Set: $readOnlySet")
+    println("Set contains 20: ${readOnlySet.contains(20)}")
+    // Sets are unordered; access elements via iteration, first(), or index lookup if needed
+    println("Set first element: ${readOnlySet.first()}")
+
+    val mutableSet: MutableSet<Int> = mutableSetOf(10, 20)
+    mutableSet.add(30)
+    mutableSet.add(20) // ignored because 20 already exists
+    println("Mutable Set after add: $mutableSet")
+    println("Mutable Set contains 30: ${30 in mutableSet}")
+    mutableSet.remove(10)
+    println("Mutable Set after remove: $mutableSet\n")
+
+    // --- 3. MAP ---
+    val readOnlyMap: Map<String, Int> = mapOf("Alice" to 92, "Bob" to 85)
+    println("Read-only Map: $readOnlyMap")
+    println("Map get 'Alice': ${readOnlyMap["Alice"]}") // or readOnlyMap.get("Alice")
+    println("Map contains key 'Bob': ${readOnlyMap.containsKey("Bob")}")
+    println("Map contains value 85: ${readOnlyMap.containsValue(85)}")
+
+    val mutableMap: MutableMap<String, Int> = mutableMapOf("Alice" to 92, "Bob" to 85)
+    mutableMap["Charlie"] = 78 // add/update via index operator
+    mutableMap.put("Diana", 95) // add/update via put
+    println("Mutable Map after add: $mutableMap")
+    println("Mutable Map get 'Charlie': ${mutableMap.get("Charlie")}")
+    println("Mutable Map contains 'Diana': ${mutableMap.containsKey("Diana")}")
+    mutableMap.remove("Bob")
+    println("Mutable Map after remove 'Bob': $mutableMap")
+}
