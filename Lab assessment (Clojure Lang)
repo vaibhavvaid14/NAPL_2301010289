@@ -1,0 +1,275 @@
+(ns pipeline.assignment
+  (:import [java.math BigDecimal RoundingMode]
+           [java.net InetSocketAddress]
+           [java.nio.charset StandardCharsets]
+           [java.sql Connection DriverManager PreparedStatement ResultSet SQLException]
+           [java.time Instant]
+           [java.util UUID]
+           [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]))
+
+;; ---------------------------------------------------------------------------
+;; 1. Java Interop Helpers
+;; ---------------------------------------------------------------------------
+
+(defn round-currency
+  "Rounds a number to 2 decimal places using java.math.BigDecimal."
+  [amount]
+  (-> (BigDecimal. (str amount))
+      (.setScale 2 RoundingMode/HALF_UP)))
+
+(defn generate-order-id
+  "Generates a unique order ID using java.util.UUID."
+  []
+  (str "ORD-" (UUID/randomUUID)))
+
+(defn now-iso
+  "Returns current UTC timestamp string using java.time.Instant."
+  []
+  (.toString (Instant/now)))
+
+;; ---------------------------------------------------------------------------
+;; 2. Relational Database Layer with try/catch
+;; ---------------------------------------------------------------------------
+
+(defonce ^:private db-state (atom {:rows []}))
+
+(defn connect-db
+  "Attempts a JDBC connection inside try/catch; falls back to an in-memory
+   table store if no JDBC driver JAR is available on the classpath."
+  []
+  (try
+    (DriverManager/getConnection "jdbc:h2:mem:orders_db" "sa" "")
+    (catch SQLException _
+      nil)))
+
+(defn init-table!
+  "Creates the processed_orders table with try/catch error handling."
+  [^Connection conn]
+  (try
+    (if conn
+      (with-open [stmt (.createStatement conn)]
+        (.execute stmt
+          "CREATE TABLE IF NOT EXISTS processed_orders (
+             id VARCHAR(64) PRIMARY KEY,
+             customer VARCHAR(120) NOT NULL,
+             category VARCHAR(60) NOT NULL,
+             raw_amount DECIMAL(12, 2) NOT NULL,
+             final_amount DECIMAL(12, 2) NOT NULL,
+             processed_at VARCHAR(64) NOT NULL
+           )"))
+      (swap! db-state assoc :rows []))
+    {:ok true :storage (if conn :jdbc :in-memory-fallback)}
+    (catch SQLException e
+      (binding [*out* *err*]
+        (println "SQL error during table init:" (.getMessage e)))
+      {:ok false :error (.getMessage e)})
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "Unexpected error during table init:" (.getMessage e)))
+      {:ok false :error (.getMessage e)})))
+
+(defn save-order!
+  "Inserts a single processed order record with try/catch error handling."
+  [^Connection conn {:keys [id customer category raw-amount final-amount processed-at]}]
+  (try
+    (when (or (nil? customer) (nil? final-amount))
+      (throw (IllegalArgumentException. "Order missing required :customer or :final-amount")))
+    (if conn
+      (let [sql "INSERT INTO processed_orders
+                   (id, customer, category, raw_amount, final_amount, processed_at)
+                   VALUES (?, ?, ?, ?, ?, ?)"]
+        (with-open [^PreparedStatement ps (.prepareStatement conn sql)]
+          (.setString ps 1 id)
+          (.setString ps 2 customer)
+          (.setString ps 3 category)
+          (.setBigDecimal ps 4 ^BigDecimal raw-amount)
+          (.setBigDecimal ps 5 ^BigDecimal final-amount)
+          (.setString ps 6 processed-at)
+          (.executeUpdate ps)))
+      (swap! db-state update :rows conj
+             {:id id
+              :customer customer
+              :category category
+              :raw_amount (str raw-amount)
+              :final_amount (str final-amount)
+              :processed_at processed-at}))
+    {:saved true :id id}
+    (catch SQLException e
+      (binding [*out* *err*]
+        (println "SQL error saving order" id ":" (.getMessage e)))
+      {:saved false :id id :error (.getMessage e)})
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "Error saving order" id ":" (.getMessage e)))
+      {:saved false :id id :error (.getMessage e)})))
+
+(defn load-orders
+  "Reads persisted orders from the database with try/catch error handling."
+  [^Connection conn]
+  (try
+    (if conn
+      (with-open [stmt (.createStatement conn)
+                  ^ResultSet rs (.executeQuery stmt "SELECT * FROM processed_orders")]
+        (loop [acc []]
+          (if (.next rs)
+            (recur (conj acc {:id (.getString rs "id")
+                              :customer (.getString rs "customer")
+                              :category (.getString rs "category")
+                              :raw_amount (.toPlainString (.getBigDecimal rs "raw_amount"))
+                              :final_amount (.toPlainString (.getBigDecimal rs "final_amount"))
+                              :processed_at (.getString rs "processed_at")}))
+            {:ok true :orders acc})))
+      {:ok true :orders (:rows @db-state)})
+    (catch SQLException e
+      (binding [*out* *err*]
+        (println "SQL error reading orders:" (.getMessage e)))
+      {:ok false :error (.getMessage e) :orders []})
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "Error reading orders:" (.getMessage e)))
+      {:ok false :error (.getMessage e) :orders []})))
+
+;; ---------------------------------------------------------------------------
+;; 3. Data Pipeline: Sequence Functions & Transducers
+;; ---------------------------------------------------------------------------
+
+(def sample-dataset
+  [{:customer "Aarav Sharma" :category "electronics" :amount 4500.0 :status :completed}
+   {:customer "Meera Nair"   :category "books"       :amount 850.0  :status :completed}
+   {:customer "Rohan Verma"  :category "electronics" :amount 1200.0 :status :cancelled}
+   {:customer "Diya Kapoor"  :category "groceries"   :amount 2300.0 :status :completed}
+   {:customer "Kabir Joshi"  :category "electronics" :amount 999.5  :status :completed}])
+
+(def completed-order-xf
+  "Composed transducer: filters :completed orders, applies 10% discount on
+   electronics, and attaches ID, rounded amounts, and timestamp."
+  (comp
+    (filter #(= :completed (:status %)))
+    (map (fn [{:keys [category amount] :as order}]
+           (let [multiplier (if (= category "electronics") 0.90M 1.00M)
+                 raw-bd     (round-currency amount)
+                 final-bd   (round-currency (.multiply (bigdec amount) multiplier))]
+             (assoc order
+                    :id (generate-order-id)
+                    :raw-amount raw-bd
+                    :final-amount final-bd
+                    :processed-at (now-iso)))))))
+
+(defn process-orders
+  "Runs transducer + sequence functions (filter, map, reduce, transduce)."
+  [orders]
+  (let [valid-orders     (filter #(and (map? %) (number? (:amount %))) orders)
+        processed        (into [] completed-order-xf valid-orders)
+        total-revenue    (transduce
+                           (map :final-amount)
+                           (fn
+                             ([] 0M)
+                             ([acc] (round-currency acc))
+                             ([acc amt] (.add (bigdec acc) (bigdec amt))))
+                           processed)
+        category-totals  (reduce
+                           (fn [acc {:keys [category final-amount]}]
+                             (update acc category
+                                     (fnil #(.add (bigdec %) (bigdec final-amount)) 0M)))
+                           {}
+                           processed)]
+    {:processed-count (count processed)
+     :orders          processed
+     :total-revenue   total-revenue
+     :by-category     category-totals}))
+
+;; ---------------------------------------------------------------------------
+;; 4. Ring HTTP Handler & Middleware
+;; ---------------------------------------------------------------------------
+
+(defn json-response
+  [status payload]
+  {:status  status
+   :headers {"Content-Type" "application/json; charset=utf-8"}
+   :body    (pr-str payload)})
+
+(defn ring-handler
+  [conn]
+  (fn [{:keys [request-method uri body]}]
+    (case [request-method uri]
+      [:get "/health"]
+      (json-response 200 {:status "up" :timestamp (now-iso)})
+
+      [:post "/pipeline/run"]
+      (let [input    (if (seq body) body sample-dataset)
+            pipeline (process-orders input)
+            writes   (mapv #(save-order! conn %) (:orders pipeline))]
+        (json-response 200 {:pipeline pipeline :db-writes writes}))
+
+      [:get "/orders"]
+      (let [{:keys [ok orders error]} (load-orders conn)]
+        (if ok
+          (json-response 200 {:count (count orders) :orders orders})
+          (json-response 500 {:error error})))
+
+      (json-response 404 {:error "Endpoint not found" :uri uri}))))
+
+(defn wrap-error-handling
+  "Ring middleware that catches unhandled exceptions and returns HTTP 500."
+  [handler]
+  (fn [request]
+    (try
+      (handler request)
+      (catch Exception e
+        (json-response 500 {:error "Unhandled request error" :message (.getMessage e)})))))
+
+(defn start-http-adapter!
+  "Starts a JDK HttpServer bound to Ring handler (useful if run locally)."
+  [app]
+  (let [^HttpServer server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+    (.createContext server "/"
+      (reify HttpHandler
+        (handle [_ ^HttpExchange exchange]
+          (let [method (keyword (.toLowerCase (.getRequestMethod exchange)))
+                uri    (.getPath (.getRequestURI exchange))
+                raw    (slurp (.getRequestBody exchange) :encoding "UTF-8")
+                body   (when (seq raw) (try (read-string raw) (catch Exception _ nil)))
+                resp   (app {:request-method method :uri uri :body body})
+                data   (.getBytes (str (:body resp)) StandardCharsets/UTF_8)]
+            (doseq [[k v] (:headers resp)]
+              (.add (.getResponseHeaders exchange) k v))
+            (.sendResponseHeaders exchange (:status resp) (alength data))
+            (with-open [os (.getResponseBody exchange)]
+              (.write os data))
+            (.close exchange)))))
+    (.setExecutor server nil)
+    (.start server)
+    server))
+
+;; ---------------------------------------------------------------------------
+;; 5. Execution Entrypoint
+;; ---------------------------------------------------------------------------
+
+(defn -main
+  [& _args]
+  (let [conn (connect-db)
+        init (init-table! conn)
+        app  (wrap-error-handling (ring-handler conn))
+        ^HttpServer server (start-http-adapter! app)]
+    (try
+      (println "DB Init:" init)
+      (println "HTTP Server bound on port:" (.getPort (.getAddress server)))
+
+      (println "\n--- Ring Endpoint 1: GET /health ---")
+      (println (app {:request-method :get :uri "/health"}))
+
+      (println "\n--- Ring Endpoint 2: POST /pipeline/run (sample dataset) ---")
+      (println (app {:request-method :post :uri "/pipeline/run" :body nil}))
+
+      (println "\n--- Ring Endpoint 3: POST /pipeline/run (custom orders) ---")
+      (println (app {:request-method :post
+                     :uri "/pipeline/run"
+                     :body [{:customer "Ananya Rao" :category "electronics" :amount 5000.0 :status :completed}]}))
+
+      (println "\n--- Ring Endpoint 4: GET /orders (read from DB) ---")
+      (println (app {:request-method :get :uri "/orders"}))
+      (finally
+        (.stop server 0)
+        (when conn (.close conn))))))
+
+(-main)
